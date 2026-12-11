@@ -221,3 +221,30 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# ---- Terraform ----
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+!*.tfvars.example
+crash.log
+crash.*.log
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+.terraform.tfstate.lock.info
+*.tfplan
+
+# ---- Kubernetes / cloud credentials ----
+kubeconfig
+*.kubeconfig
+.kube/
+.aws/
+
+# ---- Secrets ----
+*.pem
+*.key
+.env.*
+!.env.example
