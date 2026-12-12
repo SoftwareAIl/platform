@@ -22,10 +22,9 @@ platform/
 
 ## How we work
 
-1. Create a Jira ticket (e.g. `SAI-12`).
-2. Branch from `main`: `feat/SAI-12-short-name`, `fix/...`, `infra/...`, `docs/...`
-3. Open a pull request — direct pushes to `main` are blocked.
-4. CI must pass; PRs are squash-merged and the branch is auto-deleted.
+1. Branch from `main`: `feat/short-name`, `fix/...`, `infra/...`, `docs/...`
+2. Open a pull request — direct pushes to `main` are blocked.
+3. CI must pass; PRs are squash-merged and the branch is auto-deleted.
 
 ## Getting started (no local installs needed)
 
