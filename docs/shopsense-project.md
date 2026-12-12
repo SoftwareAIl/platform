@@ -469,8 +469,8 @@ Each phase ends with a demo and a short write-up in `docs/`.
 | 8 | 14–15 | Agents | Support agent with refund approval; analytics agent with read-only SQL; agent evals |
 | 9 | 16 | Production run and teardown | Full stack on EKS behind the complete edge (Route 53, CloudFront, WAF, ALB, Envoy Gateway, private subnets + NAT for the day); canary release of recommender v2; k6 load test; dashboards; postmortem of one injected failure; `terraform destroy` |
 
-Suggested split for two people: one leads services, MCP and agents; the other leads data and ML. Both
-review each other's PRs, and both build part of the RAG pipeline.
+The work is split into epics and stories per person in [tasks.md](tasks.md). Where the order differs from this
+table (pipelines and Kubernetes come earlier there), follow `tasks.md`.
 
 ---
 
@@ -514,7 +514,7 @@ machine type, which uses free hours twice as fast, so start only the containers 
 | Risk | Mitigation |
 | --- | --- |
 | Scope is large | Each phase produces something that works on its own; stretch goals stay optional |
-| AWS or Azure costs creep up | AWS budget alerts (already live), Azure budget alerts, EKS only during sessions, batch + caching for LLM jobs |
+| AWS or Azure costs creep up | AWS budget alerts (story E1-K2, before anything that costs money), Azure budget alerts, EKS only during sessions, batch + caching for LLM jobs |
 | Codespace runs out of memory | Start only needed containers; use DuckDB instead of a warehouse server; small dataset slice |
 | LLM output is wrong or unsafe | Eval sets in CI, citations required, human approval for any write action, prompt-injection tests |
 | Personal data leaks into prompts or logs | Synthetic customers only; PII redaction step; no real customer data |
@@ -670,7 +670,7 @@ only `us-east-2`. We learn it on paper: a written DR design with a second region
 | --- | --- | --- | --- |
 | Cost allocation tags | Every resource tagged with project, environment, service, owner (Terraform `default_tags`, already started) | $0 | Always |
 | Cost reports | A weekly look at AWS Cost Explorer and Azure Cost Management, grouped by tag | $0 | Always |
-| Budgets and alerts | AWS budget (live); Azure budget when the account is created | $0 | Always |
+| Budgets and alerts | AWS budget (story E1-K2); Azure budget when the account is created | $0 | Always |
 | Rightsizing and Spot | Compare requested vs used CPU and memory; Spot for every non-critical node | $0 | 9 |
 | Unit economics | Cost per 1,000 orders and per 1,000 assistant questions, reported at demo day | $0 | 9 |
 
