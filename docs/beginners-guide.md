@@ -23,13 +23,13 @@ flowchart LR
     laptop -- "git push" --> github
     github -- "on PR" --> ci
     laptop -- "open" --> cs
-    cs -- "terraform" --> aws
+    laptop -- "terraform" --> aws
     ci -- "OIDC push (Step 4)" --> ecr
     style ci stroke-width:2px
     style eks stroke-dasharray: 5 5
 ```
 
-Code moves left to right: written on the laptop or in Codespaces, pushed to GitHub, checked by CI. Terraform creates the AWS side; the dashed EKS box arrives in Step 5.
+Code moves left to right: written on the laptop or in Codespaces, pushed to GitHub, checked by CI. Terraform, run from the laptop, creates the AWS side; the dashed EKS box arrives in Step 5.
 
 ### Who this guide is for
 
@@ -51,7 +51,7 @@ A beginner who knows basic programming but has never set up company infrastructu
 | Cloud | AWS, region us-east-2 (Ohio), Free plan with $100 credit, valid until 12 June 2027 |
 | First application | product-service, a Python FastAPI REST API |
 | Budget rule | Total cloud spend must stay under the $100 credit; everything is destroyed at the end |
-| Laptop limits | 8 GB RAM and little disk, so heavy tools run in the cloud (Codespaces, GitHub Actions) |
+| Laptop limits | 8 GB RAM and little disk, so heavy tools (Docker, Kubernetes) run in the cloud (Codespaces, GitHub Actions); Terraform and the AWS CLI are small and run on the laptop |
 
 ### Project rules
 
@@ -344,7 +344,7 @@ GitHub does not allow creating organizations through its API for normal accounts
 ### 1.3 Install and log in to the GitHub CLI
 
 ```powershell
-winget install --id GitHub.cli -e      # Windows package manager; approve the admin (UAC) prompt
+winget install --id GitHub.cli -e      # Windows; approve the admin (UAC) prompt. Mac: brew install gh
 gh auth login --scopes "admin:org,repo,workflow"   # browser login; run in your own terminal
 gh auth status                          # verify: logged in, scopes listed
 ```
@@ -449,6 +449,7 @@ What runs where:
 | Task | Where | Uses Codespaces hours |
 | --- | --- | --- |
 | Editing code, YAML, Terraform files | VS Code on the laptop, or github.dev (press `.` on the repo page) | No |
+| `terraform`, `aws`, `gh` | Laptop, Windows or Mac ([setup](#set-up-your-laptop-for-terraform-windows-or-mac)) | No |
 | Tests, image builds, security scans | GitHub Actions | No |
 | `docker`, `kubectl`, `helm` against real clusters | Codespaces | Yes |
 
@@ -582,7 +583,7 @@ Storage is an in-memory dictionary for now; a later step replaces it with Postgr
 
 ```bash
 cd app/product-service
-python -m venv .venv && .venv\Scripts\activate     # Windows; Linux: source .venv/bin/activate
+python -m venv .venv && .venv\Scripts\activate     # Windows; Mac/Linux: python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements-dev.txt
 ruff check .              # lint: bugs, unused imports, insecure code (rule set S = bandit security rules)
 ruff format --check .     # formatting
@@ -774,7 +775,7 @@ Conclusion: the profile region was changed to `us-east-2` (`aws configure set re
 1. Console home, **Manage team** (or search IAM Identity Center), **Users**, **Invite new team member**, enter the email, **Send invitation**.
 2. The teammate accepts the email, signs in with their own Builder ID, and registers MFA on their own phone.
 3. IAM Identity Center, **Groups**, the group whose name starts with the account ID, **Add users to group**.
-4. The teammate runs `aws login --profile softwareail` on their own laptop.
+4. The teammate sets up their own laptop, Windows or Mac: see [Set up your laptop for Terraform](#set-up-your-laptop-for-terraform-windows-or-mac).
 
 Never share one login between people: AWS CloudTrail logs then cannot tell who did what, and access cannot be removed for one person.
 
@@ -793,14 +794,83 @@ Status: applied on 12 December 2026. 13 resources created, state moved to S3, an
 
 The foundation is long-lived and near-free. Expensive parts (EKS, load balancers) will live in a separate stack, `terraform/eks`, that is created and destroyed per work session.
 
-### Install Terraform on the laptop
+### Set up your laptop for Terraform (Windows or Mac)
+
+We run Terraform from our own laptops. It is a single small program, so 8 GB of RAM is enough. The Terraform code is the same on Windows and Mac; only the install commands differ. (The Mac commands come from the official install pages; nobody on the team has run them on a Mac yet.)
+
+**1. Install the tools**
+
+Windows (PowerShell; open a new terminal afterwards so PATH updates):
 
 ```powershell
+winget install --id Git.Git -e
+winget install --id GitHub.cli -e
+winget install --id Amazon.AWSCLI -e
 winget install --id Hashicorp.Terraform -e
-terraform version     # Terraform v1.17.3 (open a new terminal so PATH updates)
 ```
 
-Terraform is a single small binary, so it runs fine on an 8 GB laptop.
+Mac (Terminal). [Homebrew](https://brew.sh) is the Mac equivalent of winget; install it first using the command on its home page:
+
+```bash
+brew install git gh awscli
+brew tap hashicorp/tap
+brew install hashicorp/tap/terraform
+```
+
+These work on both Apple silicon (M1 and later) and Intel Macs.
+
+**2. Check the versions**
+
+```bash
+terraform version     # 1.10 or newer is required; we use v1.17.3
+aws --version         # 2.32 or newer is required for `aws login`
+gh --version
+```
+
+Everyone should use the same Terraform version, so that one person does not upgrade the shared state to a format another person's older version cannot read.
+
+**3. Get the code and log in to AWS**
+
+A teammate must first be invited to the AWS project with their own login (section 4a.4).
+
+```bash
+gh auth login
+gh repo clone SoftwareAIl/platform
+cd platform/terraform/foundation
+aws configure set region us-east-2 --profile softwareail
+aws login --profile softwareail
+```
+
+**4. Connect to the shared state**
+
+| Step | Mac | Windows PowerShell |
+| --- | --- | --- |
+| Choose the AWS profile | `export AWS_PROFILE=softwareail` | `$env:AWS_PROFILE = "softwareail"` |
+| Create the local values file | `cp terraform.tfvars.example terraform.tfvars` | `Copy-Item terraform.tfvars.example terraform.tfvars` |
+
+Open `terraform.tfvars` and set `budget_alert_email` to **the same address the owner uses** (ask them privately). With a different address, Terraform would plan to change who receives the budget alerts.
+
+```bash
+terraform init -backend-config="bucket=softwareail-tfstate-<account-id>"
+terraform plan        # expected on an unchanged setup: "No changes"
+```
+
+"No changes" proves the laptop is set up correctly. Do not run `terraform apply` if the plan shows something you did not expect.
+
+**Working together on one state**
+
+- State lives in S3, not on a laptop, so both people see the same infrastructure.
+- If two people apply at once, the state lock makes the second one fail with "Error acquiring the state lock". Wait for the other person to finish, then retry.
+- Run `git pull` on `main` before every plan. With old code, Terraform may plan to undo a teammate's newer change.
+- `.terraform.lock.hcl` was created on Windows, so `terraform init` on a Mac may add a checksum line to it. That is normal. To record all our platforms at once, run this and commit the result in a PR:
+
+```bash
+terraform providers lock -platform=windows_amd64 -platform=darwin_arm64 -platform=darwin_amd64 -platform=linux_amd64
+```
+
+**Docker on a Mac:** Terraform does not need Docker. When you do need it, use Codespaces, as on Windows. If you build images on an Apple silicon Mac instead, add `--platform linux/amd64`: those Macs build ARM images by default, and ARM images do not run on the Intel/AMD servers we plan to use.
+
+**No local install at all:** Codespaces already has every tool. Open one, use `aws login --remote --profile softwareail` (it has no local browser), then continue from step 4.
 
 ### The files in terraform/foundation
 
