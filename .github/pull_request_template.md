@@ -2,7 +2,7 @@
 <!-- One or two sentences. -->
 
 ## Why?
-<!-- Link the Jira ticket, e.g. SAI-12 -->
+<!-- The reason for this change -->
 
 ## Type of change
 - [ ] Feature
