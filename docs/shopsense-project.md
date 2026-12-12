@@ -99,7 +99,7 @@ Check each dataset's license and terms before downloading. Keep raw data out of 
 | --- | --- | --- |
 | `catalog-service` | Products, categories, prices, stock, search by keyword | FastAPI, SQLAlchemy, Postgres, Alembic migrations |
 | `order-service` | Carts, orders, order status, refunds; publishes `order_created`, `order_shipped`, `order_refunded` events | FastAPI, Postgres, Redpanda producer, outbox pattern |
-| `api-gateway` | One entry point, authentication (API keys or JWT), rate limiting | FastAPI or Envoy |
+| `api-gateway` | One entry point: routing, JWT authentication, rate limiting, timeouts (see 4.9) | Envoy Gateway (Kubernetes Gateway API); plain Envoy in Docker Compose |
 | `traffic-generator` | Simulates thousands of users and orders per hour | Python, Faker, asyncio |
 
 Skills: API design (OpenAPI), database schema design and migrations, idempotency, the outbox pattern
@@ -145,14 +145,97 @@ MLOps around them:
 
 - **MLflow** records every experiment (parameters, metrics, artifacts) and holds the model registry
   (Staging and Production stages).
-- **Training runs as a Dagster job** on fresh gold data; a model is promoted only if it beats the
-  current one on a fixed test set.
+- **Training runs as a job, never by hand in a notebook** (see 4.3.1); a model is promoted only if
+  it beats the current one on a fixed test set.
 - **`ml-service`** loads the Production model and serves `/recommendations/{user_id}`,
   `/forecast/{category}`, `/sentiment`.
 - **Monitoring:** Evidently reports on data drift and prediction drift each week.
 
 Skills: train/validation/test splits without leakage (time-based splits for forecasting), baselines
 first, feature engineering, offline evaluation, reproducibility, model versioning, serving, drift.
+
+#### 4.3.1 Company-style training: scripts and jobs, not notebooks
+
+Notebooks are only for exploring data and trying ideas (`notebooks/`, never imported by anything).
+Anything worth keeping moves into the training package and runs as a **job**: a versioned script, in
+a container, started by a scheduler or a pipeline, with every run recorded.
+
+**The training code**
+
+- One Python package, `ml/`, with one entry point per model:
+  `python -m shopsense_ml.sentiment.train --config ml/configs/sentiment_distilbert.yaml`
+- All settings in YAML config files (hyperparameters, data snapshot, random seed, output path); no
+  values hard-coded in the script.
+- Shared code for loading data, metrics, and MLflow logging in `ml/common/`.
+- Unit tests for feature code and metrics, plus a **smoke-train** test in CI: train on a 1% sample and
+  finish in under 2 minutes, so a broken training script fails the PR, not the weekly run.
+
+**Reproducibility: every run records**
+
+| What | Example |
+| --- | --- |
+| Git commit of the training code | `9e260ca` |
+| Container image | `.../shopsense-train:9e260ca` |
+| Data snapshot | `s3://.../gold/reviews/snapshot=2027-03-01/` + row count + content hash |
+| Config and seed | `sentiment_distilbert.yaml`, seed 42 |
+| Metrics and artifacts | F1 on the fixed test set, confusion matrix, the model files |
+
+**The pipeline for every model**
+
+1. **Train job**: reads a gold snapshot, trains, writes the model and metrics to S3.
+2. **Evaluate job**: scores the new model and the current Production model on the same fixed holdout set.
+3. **Register job**: logs the run to MLflow; registers the model as Staging if it is better, and
+   writes a short model card (data, metrics, limitations).
+4. **Promote**: a human approves Staging to Production (a PR or a manual Dagster step); `ml-service`
+   picks up the new version.
+
+**Where each job runs**
+
+| Model | Compute | Runs as | Trigger |
+| --- | --- | --- | --- |
+| ALS recommender | CPU | Dagster job running the training container (Docker locally, Kubernetes Job on EKS) | Weekly schedule + manual |
+| LightGBM forecaster | CPU | Same | Weekly schedule + manual |
+| TF-IDF + logistic regression sentiment | CPU | Same | When new reviews land |
+| DistilBERT sentiment | **GPU** | **Amazon SageMaker training job on a Spot `ml.g5.xlarge`**, launched by Dagster or a GitHub Actions workflow | Manual or monthly |
+
+**The GPU job on SageMaker**
+
+Checked on our AWS account (read-only, December 2026): SageMaker training jobs are allowed in
+`us-east-2`, and the quota is **1 `ml.g5.xlarge` for Spot training** (the `ml.g4dn` quotas are 0, so we
+do not use them). No quota request is needed.
+
+- The job uses an AWS-provided PyTorch / Hugging Face training container with our script as the
+  source code (or our own image from ECR).
+- Input: the gold reviews snapshot in S3. Output: `model.tar.gz` and a metrics file in S3.
+- **Spot** capacity is much cheaper than on-demand but can be interrupted, so the script saves
+  checkpoints to S3 and resumes from them; `max_run` (1 hour) and `max_wait` limits stop runaway
+  jobs and costs.
+- MLflow runs in our own stack, not reachable from SageMaker, so the training job only writes files
+  to S3 and the **register job** logs them to MLflow afterwards. (SageMaker's managed MLflow costs
+  extra; we do not need it.)
+- IAM, in Terraform: a **SageMaker execution role** that can read the gold prefix and write the
+  models prefix only; the CI role (OIDC) gets `sagemaker:CreateTrainingJob` plus `iam:PassRole` for
+  that one execution role.
+- Cost: a 20 to 30 minute Spot run should cost well under $1. Check current SageMaker pricing before
+  the first run.
+
+Fallback, only if SageMaker becomes unavailable: run the **same script** on a free Kaggle GPU, pushed
+non-interactively with the Kaggle CLI (`kaggle kernels push`), then download the outputs and run the
+register job. Same code, same config, same records; only the compute differs.
+
+#### 4.3.2 Company style everywhere else
+
+The same rule (code in Git, run as a job, every run recorded, no manual steps) applies across the
+project:
+
+| Work | Runs as |
+| --- | --- |
+| Data ingestion and dbt models | Dagster assets and schedules; backfills are parameterized runs, never ad-hoc SQL |
+| Bulk LLM jobs (review insights) | Scheduled batch job using the Azure OpenAI Batch API; idempotent, outputs versioned in S3 |
+| RAG index builds | Indexing job writes a new index version; the service switches to it only after retrieval evals pass |
+| LLM and agent evaluations | CI job on every prompt or model change, plus a nightly run |
+| Infrastructure | Terraform plan on PR, apply on merge |
+| Deployments | Image built by CI, deployed by Argo CD from `gitops/` |
 
 ### 4.4 AI engineering: LLM features
 
@@ -265,6 +348,75 @@ Reuse and extend what already exists:
 
 ---
 
+### 4.9 Traffic: DNS, CDN, firewall, load balancers and gateways
+
+Real companies put several layers between the internet and their services. Each layer has one job,
+and together they give security, scaling and zero-downtime releases. ShopSense builds the same chain.
+
+```mermaid
+flowchart LR
+    user["Customer / client"] --> dns["Route 53<br/>DNS"]
+    dns --> cdn["CloudFront<br/>CDN + TLS"]
+    cdn --> waf["AWS WAF<br/>firewall rules"]
+    waf --> alb["Application Load Balancer<br/>public subnets, HTTPS"]
+    subgraph eks["EKS cluster"]
+        gw["API gateway<br/>Envoy Gateway"]
+        catalog["catalog-service"]
+        orders["order-service"]
+        ml["ml-service"]
+        rag["rag-service"]
+        mcp["shopsense-mcp"]
+    end
+    alb --> gw
+    gw --> catalog & orders & ml & rag & mcp
+    idp["Identity provider<br/>Cognito or Keycloak"] -. "JWT" .-> gw
+    staff["Staff (VPN/SSO)"] --> ialb["Internal ALB<br/>+ SSO login"] --> tools["Grafana, Dagster,<br/>MLflow, Argo CD"]
+```
+
+| Layer | Job | AWS / tool | What we configure |
+| --- | --- | --- | --- |
+| DNS | Turns `api.shopsense.example` into the address of the next layer | Route 53 | Hosted zone, alias records, health-checked failover (stretch) |
+| CDN | Serves cached content close to users, terminates TLS, absorbs traffic spikes | CloudFront | Cache product images and public catalog responses; never cache user or order data |
+| Web application firewall | Blocks common attacks and abusive clients before they reach us | AWS WAF | AWS managed rule groups (SQL injection, bad inputs), a rate-based rule per IP, geo or bot rules |
+| Load balancer (layer 7) | Spreads requests across healthy pods in several availability zones | Application Load Balancer, created by the **AWS Load Balancer Controller** from Kubernetes resources | HTTPS only with an ACM certificate, HTTP to HTTPS redirect, health checks on `/health/ready`, connection draining, one shared ALB for all services (IngressGroup) |
+| API gateway | One front door for all APIs: routing, auth, limits, release control | **Envoy Gateway** implementing the Kubernetes **Gateway API** (`Gateway`, `HTTPRoute`) | Path routing (`/api/catalog/*` to catalog-service), JWT validation, rate limits per API key, CORS, request size limits, timeouts and retries, request IDs, **weighted routing** for canary releases and A/B tests (for example 90% recommender v1, 10% v2) |
+| Identity provider | Logs users in and issues tokens the gateway checks | Amazon Cognito (managed) or Keycloak (open source, in the cluster) | Customer user pool; machine-to-machine clients for agents and the MCP server |
+| Service-to-service | Internal calls stay inside the cluster | Kubernetes `ClusterIP` services and cluster DNS; **Linkerd** service mesh as a stretch goal for automatic mTLS | No service is reachable from the internet except through the gateway |
+| Internal tools | Admin UIs only for staff | Internal ALB with OIDC login (ALB authentication with Cognito), or `kubectl port-forward` while learning | Grafana, Dagster, MLflow, Argo CD never public |
+| Scaling | More pods and nodes when traffic grows | Horizontal Pod Autoscaler; Karpenter or Cluster Autoscaler for nodes | Scale on CPU and request rate; tested with k6 load tests through the whole chain |
+
+Why a separate API gateway behind the ALB: the ALB is a fast, managed traffic spreader, while the
+gateway holds application rules (auth, per-client limits, canary weights) as code in `gitops/`,
+reviewed in PRs like everything else. A common alternative is **Amazon API Gateway** (managed,
+priced per request) with a VPC link to the cluster; we note it, but keep Envoy Gateway because its
+config lives in Git and it costs nothing extra.
+
+**Network layout.** Real companies run nodes in **private subnets** and reach the internet through a
+NAT Gateway; only load balancers sit in public subnets. A NAT Gateway costs about $32 per month, so
+day to day we use public subnets with strict security groups (nodes accept traffic only from the
+ALB). In the phase 9 demo we switch on the real layout (private subnets + one NAT Gateway) for a day,
+which costs about $1 to $2.
+
+**Locally (Docker Compose)** the same idea runs smaller: an Envoy container is the gateway in front of
+the services, with the same routes and JWT checks, so the code never assumes it is talking to a
+service directly.
+
+**What it costs, and when it is on**
+
+| Piece | Approximate cost | When we run it |
+| --- | --- | --- |
+| ALB | About $0.02 per hour plus usage | Every EKS session (one shared ALB) |
+| Envoy Gateway, Keycloak, Linkerd | $0 (open source, in the cluster) | Every EKS session |
+| WAF | About $5 per month per web ACL plus $1 per rule, charged pro rata | Phase 9 demo only, then deleted |
+| CloudFront | Free tier covers our traffic | Phase 9 demo |
+| Route 53 hosted zone | About $0.50 per month | Phase 9, only if we use a custom domain |
+| Domain name | About $10–15 per year, usually not covered by AWS credits | Optional; without one we use the ALB's AWS DNS name |
+| Cognito | Free tier covers our user count | From phase 8 (agents) onwards |
+
+Skills: TLS and certificates, layer 4 vs layer 7 load balancing, health checks and connection
+draining, rate limiting, JWT and OAuth 2.0 / OIDC, CORS, canary releases and traffic splitting, WAF
+rules, private vs public subnets, autoscaling, testing the whole path under load.
+
 ## 5. Repository layout
 
 ```text
@@ -280,10 +432,14 @@ platform/
 │   ├── ingestion/            Redpanda consumers, batch exports
 │   ├── dbt/                  dbt project (models, tests, docs)
 │   └── orchestration/        Dagster assets, jobs, schedules
-├── ml/
+├── ml/                       training package (shopsense_ml)
+│   ├── common/               data loading, metrics, MLflow logging
+│   ├── configs/              YAML config per model and run type
 │   ├── recommender/
 │   ├── forecasting/
-│   └── sentiment/
+│   ├── sentiment/
+│   └── Dockerfile            training image (pushed to ECR)
+├── notebooks/                exploration only, never imported
 ├── ai/
 │   ├── mcp-server/           shopsense-mcp
 │   ├── agents/               support-agent, analytics-agent
@@ -303,15 +459,15 @@ Each phase ends with a demo and a short write-up in `docs/`.
 
 | Phase | Weeks | Focus | Deliverable |
 | --- | --- | --- | --- |
-| 1 | 1–2 | Foundations | `catalog-service` and `order-service` with Postgres, migrations, tests, CI; Docker Compose stack; traffic generator |
+| 1 | 1–2 | Foundations | `catalog-service` and `order-service` with Postgres, migrations, tests, CI; Docker Compose stack with an Envoy gateway in front; traffic generator |
 | 2 | 3–4 | Events and data lake | Outbox + Redpanda; bronze ingestion to S3; Terraform for lake buckets |
 | 3 | 5–6 | Warehouse | dbt silver and gold models with tests; Dagster schedules; a sales dashboard |
-| 4 | 7–8 | Machine learning | Sentiment and forecasting models with MLflow; `ml-service`; baseline vs model comparison |
+| 4 | 7–8 | Machine learning | Training package and image; train, evaluate and register jobs for sentiment and forecasting; DistilBERT as a SageMaker Spot job; `ml-service` |
 | 5 | 9 | Recommendations | ALS recommender, offline evaluation, served by `ml-service` |
 | 6 | 10–11 | LLM features and RAG | Review insights (batch), `rag-service` with hybrid search, reranking and an eval set |
 | 7 | 12–13 | MCP | `shopsense-mcp` with tools and resources, tested with MCP Inspector and VS Code, then over HTTP |
 | 8 | 14–15 | Agents | Support agent with refund approval; analytics agent with read-only SQL; agent evals |
-| 9 | 16 | Production run and teardown | Full stack on EKS for a demo day, load test, dashboards, postmortem of one injected failure, `terraform destroy` |
+| 9 | 16 | Production run and teardown | Full stack on EKS behind the complete edge (Route 53, CloudFront, WAF, ALB, Envoy Gateway, private subnets + NAT for the day); canary release of recommender v2; k6 load test; dashboards; postmortem of one injected failure; `terraform destroy` |
 
 Suggested split for two people: one leads services, MCP and agents; the other leads data and ML. Both
 review each other's PRs, and both build part of the RAG pipeline.
@@ -322,9 +478,10 @@ review each other's PRs, and both build part of the RAG pipeline.
 
 | Item | Plan | Expected cost |
 | --- | --- | --- |
-| AWS | S3 lake (a few GB), ECR, EKS only during sessions, no NAT Gateway, Spot nodes | $30–60 of the $100 credit over 16 weeks |
+| AWS | S3 lake (a few GB), ECR, EKS + one shared ALB only during sessions, no NAT Gateway except the demo day, WAF and CloudFront only for the demo, Spot nodes | $30–60 of the $100 credit over 16 weeks |
 | Azure OpenAI | Azure for Students or free-account credit; Azure budget alerts; Batch API for bulk work; mini deployment for simple tasks; small eval sets | Covered by Azure credit if usage stays modest; track it weekly in Cost Management |
-| Embeddings, reranking, ML training | Open-source models on CPU in Codespaces or CI | $0 |
+| Embeddings, reranking, CPU training | Open-source models on CPU in Codespaces, CI or EKS jobs | $0 |
+| GPU training | SageMaker Spot `ml.g5.xlarge`, a few runs of 20–30 minutes | A few dollars at most, from the AWS credit |
 | Postgres, Redpanda, Dagster, MLflow | Containers in Docker Compose (and EKS for demos) | $0 |
 | GitHub | Public repo: free Actions, free Codespaces hours | $0 |
 
@@ -339,11 +496,13 @@ machine type, which uses free hours twice as fast, so start only the containers 
 - [ ] Publish and consume events reliably (outbox pattern, at-least-once delivery, idempotent consumers)
 - [ ] Build a bronze/silver/gold lake with partitioned Parquet on S3
 - [ ] Model a warehouse in dbt with tests, docs and lineage; schedule it with Dagster
+- [ ] Run ML training as versioned, containerized jobs (CPU jobs and a SageMaker Spot GPU job) with evaluation and promotion gates
 - [ ] Train, track, compare and serve three kinds of ML models; monitor drift
 - [ ] Ship LLM features with structured outputs, evals, and cost tracking
 - [ ] Build a RAG pipeline with hybrid search, reranking, citations and measured retrieval quality
 - [ ] Build and secure an MCP server; connect it to MCP clients and to our own agents
 - [ ] Build tool-using agents with human approval and an evaluation suite
+- [ ] Put the platform behind a real edge: DNS, CDN, WAF, load balancer, API gateway, identity provider; release with canary traffic splits
 - [ ] Run it all on Kubernetes with CI/CD, GitOps, observability and a teardown plan
 
 ---
