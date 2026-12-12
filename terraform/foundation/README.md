@@ -12,10 +12,13 @@ the account's guardrails allow).
 
 ## Usage
 
+Run from your own laptop. First time on Windows or Mac:
+[Set up your laptop](../../docs/beginners-guide.md#set-up-your-laptop-for-terraform-windows-or-mac).
+
 ```bash
 aws login --profile softwareail
 export AWS_PROFILE=softwareail                 # PowerShell: $env:AWS_PROFILE = "softwareail"
-cp terraform.tfvars.example terraform.tfvars   # then set budget_alert_email (file is git-ignored)
+cp terraform.tfvars.example terraform.tfvars   # then set budget_alert_email: same address for everyone (git-ignored)
 
 terraform init -backend-config="bucket=softwareail-tfstate-<ACCOUNT_ID>"
 terraform plan -out=plan.tfplan

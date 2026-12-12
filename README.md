@@ -7,7 +7,7 @@ company builds, ships and runs software on AWS — on a student budget (< $100).
 
 ```
 platform/
-├── .devcontainer/        # Codespaces dev machine (Terraform, AWS CLI, kubectl, Helm, Docker)
+├── .devcontainer/        # Codespaces dev machine (Docker, kubectl, Helm; also Terraform, AWS CLI)
 ├── .github/
 │   ├── workflows/        # CI/CD pipelines (GitHub Actions)
 │   ├── CODEOWNERS        # Who reviews which folders
@@ -26,7 +26,12 @@ platform/
 2. Open a pull request — direct pushes to `main` are blocked.
 3. CI must pass; PRs are squash-merged and the branch is auto-deleted.
 
-## Getting started (no local installs needed)
+## Getting started
+
+**Terraform, AWS CLI and GitHub CLI run on your laptop** (Windows or Mac). Follow
+[Set up your laptop](docs/beginners-guide.md#set-up-your-laptop-for-terraform-windows-or-mac).
+
+**Docker, kubectl and Helm run in Codespaces**, which needs no local installs:
 
 1. On GitHub: **Code → Codespaces → Create codespace on main**.
 2. Wait for the container to build; tool versions print in the terminal.
