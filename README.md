@@ -9,16 +9,13 @@ company builds, ships and runs software on AWS — on a student budget (< $100).
 platform/
 ├── .devcontainer/        # Codespaces dev machine (Docker, kubectl, Helm; also Terraform, AWS CLI)
 ├── .github/
-│   ├── workflows/        # CI/CD pipelines (GitHub Actions)
 │   ├── CODEOWNERS        # Who reviews which folders
+│   ├── dependabot.yml    # Automatic update PRs for GitHub Actions
 │   └── pull_request_template.md
-├── app/                  # Application microservices (Python)
-├── terraform/
-│   ├── foundation/       # Long-lived, near-free AWS base: state bucket, OIDC, ECR, budgets, VPC
-│   └── eks/              # Short-lived Kubernetes cluster: created per session, destroyed nightly
-├── gitops/               # Kubernetes manifests / Helm values watched by Argo CD
-└── docs/                 # Architecture notes, runbooks, postmortems
+└── docs/                 # Setup guide and ShopSense project plan
 ```
+
+Code folders (`terraform/`, `app/`, `gitops/`, `.github/workflows/`) are added as we write them.
 
 ## How we work
 
