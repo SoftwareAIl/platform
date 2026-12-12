@@ -2,7 +2,9 @@
   // Cloud dev machine for SoftwareAIl engineers (GitHub Codespaces).
   // Everything heavy runs here, not on your laptop.
   "name": "SoftwareAIl Platform",
-  "image": "mcr.microsoft.com/devcontainers/python:1-3.12-bookworm",
+  "build": {
+    "dockerfile": "Dockerfile"
+  },
 
   // Smallest machine: 2 cores / 8 GB RAM -> uses free core-hours slowest.
   "hostRequirements": {
