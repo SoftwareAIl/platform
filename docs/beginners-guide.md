@@ -2,7 +2,7 @@
 
 Last updated: 11 December 2026 · Author: krishna1899prasad
 
-> **Note (12 December 2026):** the code this guide describes was removed from `main` so that we can write everything again ourselves. Use the guide for concepts and for the GitHub, AWS and tool setup. The old code is still readable at [commit ea6d494](https://github.com/SoftwareAIl/platform/tree/ea6d494).
+> **Note (12 December 2026):** the code this guide describes was removed from `main`, and the AWS resources it created (state bucket, budget alerts, ECR, GitHub login role) were destroyed, so that we can write everything again ourselves. Use the guide for concepts and for the GitHub, AWS and tool setup. The old code is still readable at [commit ea6d494](https://github.com/SoftwareAIl/platform/tree/ea6d494).
 
 ## Introduction
 
