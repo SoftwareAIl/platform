@@ -484,6 +484,7 @@ review each other's PRs, and both build part of the RAG pipeline.
 | GPU training | SageMaker Spot `ml.g5.xlarge`, a few runs of 20–30 minutes | A few dollars at most, from the AWS credit |
 | Postgres, Redpanda, Dagster, MLflow | Containers in Docker Compose (and EKS for demos) | $0 |
 | GitHub | Public repo: free Actions, free Codespaces hours | $0 |
+| Practices in section 11 | Open-source tools in the cluster; AWS security services only during free trials; free subdomain or cheap domain | $0, or about $3–15 per year if we buy a domain |
 
 Laptop limits still apply: develop in a Codespace. The full Compose stack may need the 4-core / 16 GB
 machine type, which uses free hours twice as fast, so start only the containers a task needs.
@@ -504,6 +505,7 @@ machine type, which uses free hours twice as fast, so start only the containers 
 - [ ] Build tool-using agents with human approval and an evaluation suite
 - [ ] Put the platform behind a real edge: DNS, CDN, WAF, load balancer, API gateway, identity provider; release with canary traffic splits
 - [ ] Run it all on Kubernetes with CI/CD, GitOps, observability and a teardown plan
+- [ ] Work through the company practices checklist in section 11: TLS and certificates, identity, secrets, environments, supply-chain security, SRE, governance, FinOps
 
 ---
 
@@ -527,3 +529,157 @@ machine type, which uses free hours twice as fast, so start only the containers 
 - Feature store (Feast) shared by training and serving
 - A/B test framework comparing two recommenders on simulated traffic
 - Multi-agent workflow: a "merchandising agent" that proposes price or stock changes for human review
+
+---
+
+## 11. Company practices checklist: everything else a real company runs
+
+Sections 4.1 to 4.9 cover the product. This section lists the practices around it that companies
+also run, and how we learn each one cheaply. "Phase" says when it fits in the roadmap; "Always" means
+it is a standing rule from week 1.
+
+### 11.1 Certificates, TLS and PKI
+
+| Practice | How it works in companies | How we learn it | Cost | Phase |
+| --- | --- | --- | --- | --- |
+| Public TLS certificates | Every public endpoint is HTTPS; certificates are issued and renewed automatically | **cert-manager** in the cluster with **Let's Encrypt** (free); AWS Certificate Manager on the ALB | $0 | 9 |
+| A domain to put certificates on | The company owns its domain and DNS | Either a cheap domain in Route 53 (about $3–15 per year, usually not covered by credits), or a **free subdomain** from a dynamic-DNS provider (for example DuckDNS) with Let's Encrypt DNS validation | $0–15 per year | 9 |
+| Certificate expiry monitoring | Alerts weeks before a certificate expires (a classic cause of outages) | Prometheus alert on cert-manager's certificate expiry metric | $0 | 9 |
+| Internal CA and mTLS | Services prove their identity to each other with short-lived certificates | **Linkerd** issues and rotates workload certificates automatically; inspect them with `linkerd viz` and `openssl s_client` | $0 | 9 (stretch) |
+| HTTPS hardening | TLS 1.2+, HSTS header, HTTP redirected to HTTPS | ALB listener policy and gateway headers; check with an online TLS scanner | $0 | 9 |
+| Local HTTPS | Developers test with HTTPS too | **mkcert** creates a local trusted CA for the Docker Compose gateway | $0 | 1 |
+
+Basics to understand first: public/private keys, certificate chains (root, intermediate, leaf), how a
+browser validates a certificate, DNS-01 vs HTTP-01 validation, why short certificate lifetimes help.
+
+### 11.2 Identity and access
+
+| Practice | How we learn it | Cost | Phase |
+| --- | --- | --- | --- |
+| Single sign-on for tools (Grafana, Argo CD, internal ALB) with one identity provider | Keycloak (or Cognito) as the OIDC provider for all internal tools | $0 | 8–9 |
+| Kubernetes RBAC: who can do what in which namespace | Roles and RoleBindings per team; a read-only role for "developers" in prod | $0 | 5 |
+| Pods get AWS access without keys | **EKS Pod Identity** (or IRSA): each service has its own IAM role, for example only `rag-service` can read the docs bucket | $0 | 5 |
+| Joiner/leaver process and access reviews | A checklist in `docs/runbooks/` and a monthly review of GitHub, AWS and cluster access | $0 | Always |
+| Break-glass access | A documented emergency procedure, logged and reviewed after use | $0 | 9 |
+
+### 11.3 Secrets and configuration
+
+| Practice | How we learn it | Cost | Phase |
+| --- | --- | --- | --- |
+| Central secret store | **AWS SSM Parameter Store (SecureString, standard tier, free)** for most secrets; Secrets Manager only where automatic rotation is the lesson (about $0.40 per secret per month) | $0–1 | 2 |
+| Secrets delivered to pods | **External Secrets Operator** syncs from AWS into Kubernetes secrets | $0 | 5 |
+| Rotation | Rotate the database password and API keys once, with zero downtime | $0 | 9 |
+| Config per environment | Same image everywhere; settings from environment variables and Helm values per environment | $0 | Always |
+| Feature flags | Turn features on and off without deploying: **OpenFeature + flagd** (open source) | $0 | 8 |
+| Secret leak prevention | GitHub secret scanning with push protection, plus a **gitleaks** pre-commit hook | $0 | 1 |
+
+### 11.4 Environments and release engineering
+
+| Practice | How we learn it | Cost | Phase |
+| --- | --- | --- | --- |
+| dev / staging / prod environments | Kubernetes namespaces with separate config, data and access; promotion dev to staging to prod through Git (Argo CD). Separate AWS accounts are the company norm, but our project account model may not allow more accounts, so namespaces are our substitute | $0 | 5 |
+| Preview environment per PR | A temporary namespace per PR, created by CI and deleted on merge | $0 (inside session time) | 9 (stretch) |
+| Versioning and changelogs | Semantic versioning, **Conventional Commits**, automatic changelog and GitHub Releases (release-please) | $0 | 1 |
+| Supply-chain security | **SBOM** for every image (syft), **image signing** with cosign keyless (GitHub OIDC), **build provenance** with GitHub artifact attestations (free for public repos); the cluster only runs signed images (Kyverno policy) | $0 | 5 |
+| Progressive delivery | **Argo Rollouts** canary and blue/green with automatic rollback when error rate rises | $0 | 9 |
+| Rollback drill | Practise rolling back a bad release and a bad database migration | $0 | 9 |
+| Database migrations in CI/CD | Migrations run as a job before the new version starts; backward-compatible ("expand and contract") changes only | $0 | 1–2 |
+
+### 11.5 Application and cloud security
+
+| Practice | How we learn it | Cost | Phase |
+| --- | --- | --- | --- |
+| Static analysis (SAST) | **CodeQL** code scanning (free for public repos) | $0 | 1 |
+| Dependency and license review | Dependabot (exists), dependency-review action on PRs, license scan of dependencies | $0 | 1 |
+| IaC scanning | **Checkov** or tfsec on every Terraform PR | $0 | 2 |
+| Dynamic testing (DAST) | **OWASP ZAP** baseline scan against the staging gateway | $0 | 9 |
+| Kubernetes policies | **Kyverno**: no root containers, resource limits required, only images from our ECR, only signed images | $0 | 5 |
+| Network policies | Default deny between namespaces; allow only the paths the architecture diagram shows | $0 | 5 |
+| Runtime threat detection | **Falco** alerts on suspicious behaviour inside containers | $0 | 9 |
+| Cloud audit and threat detection | CloudTrail (management events, free), **GuardDuty** and **Security Hub** during their free trials (typically 30 days), then disabled | $0 if disabled in time | 9 |
+| Threat modelling | A STRIDE threat model per service in `docs/security/`; for AI: the **OWASP Top 10 for LLM applications** (prompt injection, data leakage, excessive agency) | $0 | 4, 8 |
+| Security policy | `SECURITY.md` with how to report a vulnerability; severity levels and fix deadlines | $0 | 1 |
+
+### 11.6 Reliability (SRE) and operations
+
+| Practice | How we learn it | Cost | Phase |
+| --- | --- | --- | --- |
+| SLIs, SLOs and error budgets | For example: 99.5% of `/api/catalog` requests succeed in under 300 ms; alert on budget burn rate, not on single errors | $0 | 9 |
+| Alerting and on-call | Alertmanager routes to an on-call schedule (Grafana OnCall open source, or a free on-call tool plan); escalation rules | $0 | 9 |
+| Incident management | Severity levels, an incident commander, a status update template, a timeline; blameless postmortem afterwards | $0 | 9 |
+| Runbooks | One runbook per alert: what it means, how to check, how to fix | $0 | 9 |
+| Backups and disaster recovery | Scheduled Postgres backups to S3 (pg_dump job or RDS snapshots), **a restore drill**, written RPO/RTO targets | Pennies | 3, 9 |
+| Resilience in Kubernetes | Resource requests/limits, readiness and liveness probes, PodDisruptionBudgets, graceful shutdown, pods spread across availability zones | $0 | 5 |
+| Chaos engineering | **Chaos Mesh** or LitmusChaos: kill pods, add latency, cut the database, and watch alerts and recovery | $0 | 9 |
+| Capacity planning | Use k6 results to size pods and nodes; document the limits | $0 | 9 |
+| Synthetic monitoring | A scheduled job that calls key endpoints and alerts if they fail | $0 | 9 |
+
+Not possible in our account: **multi-region disaster recovery**, because the account guardrails allow
+only `us-east-2`. We learn it on paper: a written DR design with a second region.
+
+### 11.7 Messaging, integration and distributed systems
+
+| Practice | How we learn it | Cost | Phase |
+| --- | --- | --- | --- |
+| Event schemas and compatibility | **Schema registry** (Redpanda includes one) with Avro or Protobuf schemas; CI blocks breaking changes | $0 | 2 |
+| Change data capture | **Debezium** streams Postgres changes into Redpanda (an alternative to the outbox) | $0 | 2 (stretch) |
+| Queues, retries and dead-letter queues | Retry with backoff; failed messages go to a dead-letter topic with an alert and a replay tool | $0 | 2 |
+| Distributed transactions | **Saga pattern** for order, payment and stock reservation, with compensating actions | $0 | 2 |
+| Payments | **Stripe test mode** (free, fake cards): payment intents, webhooks with signature verification, idempotency keys, refunds | $0 | 2 |
+| Email and notifications | Order emails sent to **Mailpit** locally (a fake inbox), Amazon SES sandbox in the cloud | $0 | 2 |
+| Caching | **Redis** for product cache, sessions and rate-limit counters; cache invalidation on product updates | $0 | 1–2 |
+| File uploads | Product images uploaded straight to S3 with **pre-signed URLs**, served through CloudFront | Pennies | 9 |
+
+### 11.8 Data, ML and AI governance
+
+| Practice | How we learn it | Cost | Phase |
+| --- | --- | --- | --- |
+| Data catalog and lineage | **OpenMetadata** or DataHub (open source), fed by dbt and Dagster | $0 | 3 (stretch: heavy on memory) |
+| PII classification and masking | Tag PII columns; masked views for analysts and the analytics agent | $0 | 3 |
+| Privacy requests (GDPR-style) | A "delete my data" job that removes a customer across Postgres, the lake, the vector index and logs | $0 | 3, 6 |
+| Data retention | Lifecycle rules: raw events kept 90 days, logs 30 days, aggregates kept | $0 | 3 |
+| Model governance | Model cards, bias checks across product categories, shadow deployment before promotion | $0 | 4–5 |
+| AI safety and governance | Prompt and model versioning, content filtering (Azure OpenAI's built-in filters), red-team test set for prompt injection and data leakage, an AI usage policy page | Small, from Azure credit | 6–8 |
+| LLM cost attribution | Tokens and cost logged per feature and per team | $0 | 6 |
+
+### 11.9 Networking basics we configure ourselves
+
+| Practice | How we learn it | Cost | Phase |
+| --- | --- | --- | --- |
+| VPC design | Plan CIDR ranges, subnets per availability zone, route tables | $0 | 5 |
+| Security groups vs network ACLs | Stateful vs stateless rules; least-open rules | $0 | 5 |
+| VPC endpoints | **S3 gateway endpoint (free)** so S3 traffic stays private and avoids NAT data charges | $0 | 5 |
+| Private DNS | Route 53 private hosted zone for internal names (about $0.50 per month, demo only) | About $0.50 | 9 |
+
+### 11.10 Engineering process and developer experience
+
+| Practice | How we learn it | Cost | Phase |
+| --- | --- | --- | --- |
+| Design docs and ADRs | A short design doc before each phase; **Architecture Decision Records** in `docs/adr/` for every important choice | $0 | Always |
+| Planning | GitHub Issues with templates, a GitHub Project board, milestones per phase, weekly planning and a retrospective | $0 | Always |
+| Code review standards | `CONTRIBUTING.md`: PR size, review checklist, response time; approvals set to 1 so both members review | $0 | 1 |
+| Pre-commit hooks | ruff, formatting, gitleaks, Terraform fmt before every commit | $0 | 1 |
+| Test strategy | Test pyramid: unit, integration (Testcontainers), contract, end-to-end (**Playwright** if we build the web storefront), performance (k6) | $0 | Always |
+| API lifecycle | OpenAPI specs in Git, versioned URLs (`/v1/`), a deprecation policy, generated client SDKs | $0 | 1 |
+| Docs as code | A documentation site generated from `docs/` (**MkDocs**) on GitHub Pages | $0 | 3 |
+| Developer onboarding | A new member goes from zero to running the stack in one hour using only the README | $0 | 1 |
+
+### 11.11 Cost management (FinOps)
+
+| Practice | How we learn it | Cost | Phase |
+| --- | --- | --- | --- |
+| Cost allocation tags | Every resource tagged with project, environment, service, owner (Terraform `default_tags`, already started) | $0 | Always |
+| Cost reports | A weekly look at AWS Cost Explorer and Azure Cost Management, grouped by tag | $0 | Always |
+| Budgets and alerts | AWS budget (live); Azure budget when the account is created | $0 | Always |
+| Rightsizing and Spot | Compare requested vs used CPU and memory; Spot for every non-critical node | $0 | 9 |
+| Unit economics | Cost per 1,000 orders and per 1,000 assistant questions, reported at demo day | $0 | 9 |
+
+### 11.12 What we cannot fully learn here
+
+| Practice | Why not | What we do instead |
+| --- | --- | --- |
+| Multi-region active/active | Account guardrails allow one region | Written design and a DR plan on paper |
+| Multiple AWS accounts with an organization (dev/prod/security) | The project account model is managed by AWS | Namespaces per environment; document the multi-account design |
+| Compliance audits (SOC 2, ISO 27001, PCI DSS) | Need auditors and a real company | Map our controls to SOC 2 categories in a short doc |
+| Large-scale traffic | No real users | Simulated load with k6 and the traffic generator |
+| Hardware security modules and dedicated KMS keys at scale | Costly | One KMS key for a short demo (about $1 per month, pro rata) if we want the lesson |
