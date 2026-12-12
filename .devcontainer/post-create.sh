@@ -1,13 +1,11 @@
 #!/usr/bin/env bash
-# Runs once when the Codespace is created.
-set -euo pipefail
+# Runs once when the Codespace is created. Prints tool versions.
+# No `set -e`/pipefail here: `cmd | head -n1` can trip SIGPIPE and fail the script.
 
 echo "==> SoftwareAIl dev environment ready. Tool versions:"
-terraform version | head -n1
-tflint --version | head -n1
-aws --version
-kubectl version --client 2>/dev/null | head -n1
-helm version --short
-docker --version
-gh --version | head -n1
-python --version
+for cmd in "terraform version" "tflint --version" "aws --version" \
+           "kubectl version --client" "helm version --short" \
+           "docker --version" "gh --version" "python --version"; do
+  out=$($cmd 2>&1) || out="NOT FOUND"
+  printf '  %-28s %s\n' "$cmd" "$(printf '%s\n' "$out" | head -n1)"
+done
