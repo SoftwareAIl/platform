@@ -320,6 +320,35 @@ OpenID Connect (OIDC) is a standard for one system to prove identity to another 
 
 No secret is stored anywhere, so there is nothing to leak or rotate.
 
+### App pipelines and infrastructure pipelines
+
+Companies normally run these as separate pipelines. A bad app release can be rolled back in minutes; a bad infrastructure change can delete a database or a network.
+
+| | App pipeline | Infrastructure pipeline |
+| --- | --- | --- |
+| Triggered by | Changes in `app/` | Changes in `terraform/` |
+| On a pull request | Lint, test, build the image, scan it | `terraform fmt`, `validate`, security scan, and `terraform plan` shown on the PR for review |
+| After merge | Push the image and deploy it, often automatically | A person approves, then `terraform apply` runs |
+| How often | Often many times a day | Less often |
+| AWS permissions | Small: push images | Large: create and delete resources |
+| Rollback | Deploy the previous image | Revert the code, then plan and apply again |
+
+Common company practices around the infrastructure pipeline:
+
+- **Apply runs only in the pipeline**, not on laptops. This records who changed what, and everyone uses the same Terraform version.
+- **Two AWS roles**: a read-only role for `plan` on PRs, and a powerful role for `apply` that works only from `main` after approval.
+- **Separate stacks** (network, cluster, database), each with its own state, so a mistake in one has less effect on the others.
+- **Drift check**: a scheduled `plan` that alerts when someone changed infrastructure by hand. The difference between the code and the real infrastructure is called **drift**.
+
+**Our setup today:**
+
+| Pipeline | Status |
+| --- | --- |
+| App | Exists: `product-service-ci.yml` tests, builds and scans. It does not push the image to ECR yet |
+| Infrastructure | Not built. We run `plan` and `apply` from a laptop |
+
+Starting from a laptop was necessary: the state bucket and the OIDC provider had to exist before a pipeline could use them. The recommended next stage is an infrastructure pipeline before EKS is built. Two points to handle then: this repo is public, so plan output in PRs and logs must not reveal the account ID or the budget email; and the existing role `github-ci-ecr-push` can only push images, so the pipeline needs its own two roles.
+
 ## Step 1: GitHub organization setup
 
 Result: organization SoftwareAIl with least-privilege settings, an `engineering` team, both members on 2FA, and a protected `main` branch in the `platform` repo.
@@ -1162,4 +1191,5 @@ gh codespace stop -c <name>                     # if a Codespace is running
 ### Open decisions
 
 - Raise required PR approvals from 0 to 1 now that the teammate has joined?
+- Build the infrastructure pipeline (`plan` on PRs, `apply` after approval) before Step 5? See [App pipelines and infrastructure pipelines](#app-pipelines-and-infrastructure-pipelines).
 - Give the teammate full access in AWS, or a narrower developer permission set later?
