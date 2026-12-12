@@ -4,7 +4,7 @@ Last updated: 11 December 2026 · Author: krishna1899prasad
 
 ## Introduction
 
-This guide records, step by step, how we built the software setup of a simulated company called SoftwareAIl: GitHub for code, GitHub Actions for automated testing and security scanning, and AWS for the cloud. Steps 1 to 3 are complete and Step 4 (AWS foundation with Terraform) is written and planned, waiting only for `terraform apply`. AWS spend so far is $0.00.
+This guide records, step by step, how we built the software setup of a simulated company called SoftwareAIl: GitHub for code, GitHub Actions for automated testing and security scanning, and AWS for the cloud. Steps 1 to 4 are complete: the AWS foundation was created with Terraform on 12 December 2026. Expected AWS cost so far: about $0.10 per month.
 
 ### The big picture
 
@@ -780,7 +780,7 @@ Never share one login between people: AWS CloudTrail logs then cannot tell who d
 
 ## Step 4b: Terraform foundation
 
-Status: code written, `terraform plan` shows 13 resources to add, 0 to change, 0 to destroy, estimated cost about $0.10 per month. Waiting for approval to run `terraform apply`.
+Status: applied on 12 December 2026. 13 resources created, state moved to S3, and a follow-up plan reports "No changes". Cost about $0.10 per month.
 
 ### What the foundation provides
 
@@ -895,16 +895,22 @@ terraform plan -out=foundation.tfplan   # Plan: 13 to add, 0 to change, 0 to des
 
 Before planning we confirmed nothing existed yet: `aws iam list-open-id-connect-providers`, `aws budgets describe-budgets`, `aws s3api list-buckets`, `aws ecr describe-repositories` all returned empty.
 
-### Procedure after approval
+### Apply and bootstrap (done 12 December 2026)
 
-1. `terraform apply foundation.tfplan`: creates exactly the reviewed plan, nothing else.
-2. Read the outputs: `terraform output`.
-3. Move state into S3 ("bootstrapping"): the bucket that stores state cannot hold state before it exists, so the first apply uses local state. Then add `backend.tf`:
+1. Check the AWS session is valid: `aws sts get-caller-identity --profile softwareail`.
+2. Apply exactly the reviewed plan (about 1 minute; the S3 lifecycle rule took longest, 56 seconds):
+
+```bash
+terraform apply foundation.tfplan
+# Apply complete! Resources: 13 added, 0 changed, 0 destroyed.
+# Outputs: aws_account_id, ecr_repository_urls, github_ci_role_arn, tfstate_bucket
+```
+
+3. Move state into S3 ("bootstrapping"). The bucket that stores state could not hold state before it existed, so the first apply used a local `terraform.tfstate`. We then added `backend.tf`:
 
 ```hcl
 terraform {
   backend "s3" {
-    bucket       = "softwareail-tfstate-<account-id>"
     key          = "foundation/terraform.tfstate"
     region       = "us-east-2"
     encrypt      = true
@@ -913,18 +919,38 @@ terraform {
 }
 ```
 
-4. `terraform init -migrate-state` copies the local state into S3; then delete the local `terraform.tfstate` files.
-5. Commit the code on branch `infra/aws-foundation`, open a PR, let CI pass, squash-merge.
-6. Confirm the budget email subscription in the inbox if AWS asks.
+The bucket name contains the account ID, so it is not in the committed file. It is passed when initializing (a "partial backend configuration"):
+
+```bash
+terraform init -migrate-state -force-copy -backend-config="bucket=softwareail-tfstate-<account-id>"
+# Successfully configured the backend "s3"!
+aws s3 ls s3://softwareail-tfstate-<account-id>/foundation/    # terraform.tfstate, about 32 KB
+terraform plan                                                  # No changes. Your infrastructure matches the configuration.
+```
+
+4. Delete the local `terraform.tfstate`, its backup and the used plan file.
+5. Verify in AWS directly (not only Terraform's word):
+
+| Check | Command | Result |
+| --- | --- | --- |
+| OIDC provider | `aws iam list-open-id-connect-providers` | `token.actions.githubusercontent.com` exists |
+| CI role trust | `aws iam get-role --role-name github-ci-ecr-push` | `sub` = `repo:SoftwareAIl/platform:ref:refs/heads/main`, `aud` = `sts.amazonaws.com` |
+| ECR | `aws ecr describe-repositories` | `product-service`, IMMUTABLE, scan on push true |
+| Budget | `aws budgets describe-notifications-for-budget` | ACTUAL 10, 25, 50, 75 and FORECASTED 100% |
+| State bucket | `aws s3api get-public-access-block` | all four blocks true |
+
+6. Commit the code (including `.terraform.lock.hcl`, which pins the exact provider build) on branch `infra/aws-foundation`, open a PR, let CI pass, squash-merge.
+7. Confirm the budget email subscription in the inbox if AWS asks.
 
 At project end: set `prevent_destroy = false` on the bucket, empty it, then `terraform destroy`.
 
 ## Troubleshooting log
 
-Thirteen problems came up in Steps 1 to 4; each row gives the symptom, the root cause and the fix, newest first.
+Fourteen problems came up in Steps 1 to 4; each row gives the symptom, the root cause and the fix, newest first.
 
 | Step | Symptom | Root cause | Fix |
 | --- | --- | --- | --- |
+| 4b | `terraform init -backend-config="bucket="` failed with "Invalid Value" | The script read the bucket name with `terraform output` after adding `backend.tf`; Terraform refuses outputs until the new backend is initialized, so the name was empty | Pass the known bucket name directly; nothing had changed, local state was intact |
 | 4b | `terraform: command not found` in Git Bash right after install | winget adds Terraform to PATH only for newly opened terminals | Open a new terminal, or call the full path of `terraform.exe` |
 | 4a | Policy simulator: `explicitDeny` for `s3:CreateBucket`, `ecr:CreateRepository`, `eks:CreateCluster` | Project SCP allows these only in `us-east-2` | Use `us-east-2` everywhere; test with `--context-entries` for `aws:RequestedRegion` |
 | 4a | Root sign-in says the account does not exist | Project accounts have no root password (credential report: `password_enabled false`) | Nothing to fix; secure the Builder ID / Identity Center login with MFA instead |
@@ -1018,11 +1044,11 @@ General approach that worked every time: read the full error message, find the f
 
 ## What's next
 
-The next action is `terraform apply` for the foundation; after it, four more steps take the app to a monitored Kubernetes deployment, then everything is destroyed. Target total spend: $25 to $35 of the $100 credit.
+The foundation is live; the next action is pushing images to ECR from CI, then four more steps take the app to a monitored Kubernetes deployment, then everything is destroyed. Target total spend: $25 to $35 of the $100 credit.
 
 ### Remaining steps
 
-1. **Step 4 finish**: apply the foundation, move state to S3, merge the Terraform PR. Then extend CI: on each merge to `main`, assume `github-ci-ecr-push` through OIDC and push the image to ECR, tagged with the commit SHA.
+1. **Step 4 finish**: extend CI: on each merge to `main`, assume `github-ci-ecr-push` through OIDC and push the image to ECR, tagged with the commit SHA.
 2. **Step 5, EKS**: a `terraform/eks` stack with a VPC using public subnets (no NAT Gateway), an EKS cluster, Spot worker nodes (2 x t3.medium), and the AWS Load Balancer Controller. About $0.20 per hour while running. Workflows to create and destroy it, plus a scheduled nightly auto-destroy.
 3. **Step 6, GitOps**: Argo CD inside the cluster watches `gitops/`; CI updates the image tag there; Argo CD deploys it. Helm chart for product-service using the health endpoints as probes.
 4. **Step 7, operations**: Prometheus and Grafana (scraping `/metrics`), Loki for logs, Alertmanager to Slack, a simulated incident and a written postmortem in `docs/postmortems/`.
