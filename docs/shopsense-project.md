@@ -106,7 +106,7 @@ Skills: API design (OpenAPI), database schema design and migrations, idempotency
 for reliable events, unit + integration tests with Testcontainers, contract tests between services,
 load testing with k6.
 
-The current `product-service` is replaced by `catalog-service`.
+The earlier `product-service` was removed; `catalog-service` is the first service.
 
 ### 4.2 Data engineering: from events to analytics
 
@@ -445,7 +445,7 @@ platform/
 │   ├── agents/               support-agent, analytics-agent
 │   ├── prompts/              versioned prompt templates
 │   └── evals/                eval datasets and runners
-├── terraform/                foundation (exists), eks, data (S3 lake buckets)
+├── terraform/                foundation, eks, data (S3 lake buckets)
 ├── gitops/                   Helm values and Argo CD apps
 ├── docker-compose.yml        local development stack
 └── docs/
